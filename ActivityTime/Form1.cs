@@ -368,16 +368,25 @@ public partial class Form1 : Form
 
         rawData.Clear();
         string[] sessionFiles = Directory.GetFiles(userDataPath, "*.bin");
-        foreach (string s in sessionFiles)
+        for (int j = 0; j < sessionFiles.Length; j++)
         {
+            string s = sessionFiles[j];
+
             ulong unixStartTime = (ulong)int.Parse(Path.GetFileNameWithoutExtension(s));
             DateTimeOffset startTime = DateTimeOffset.FromUnixTimeSeconds((long)unixStartTime);
             byte[] data = File.ReadAllBytes(s);
+            if (data.Length % 16 != 0) // If the file is not an even multiple of 16 bytes, it totally got corrupted.
+                continue;
+
             for (int i = 0; i < data.Length; i += 16)
             {
                 ulong hash = BitConverter.ToUInt64(data, i);
                 ulong count = BitConverter.ToUInt64(data, i + 8);
                 DateTimeOffset FocusStart = startTime;
+                if (count > (360 * 24 * 60 * 60 * 3)) // 3 years, timestamp is way too long / corrupted, skip it.
+                    continue;
+                if (hash == 0 || count == 0) // a hash of 0 totally means it got corrupted
+                    continue;
                 startTime += TimeSpan.FromSeconds(count);
                 DateTimeOffset FocusEnd = startTime;
                 rawData.Add((hash, FocusStart, FocusEnd));
@@ -399,10 +408,13 @@ public partial class Form1 : Form
             }
             else
             {
+                var activity = activities[hash];
+                int productivity = (int)activity.productivity;
+                int category = (int)activity.category;
                 insideTime += overlap;
-                activities[hash].totalSecondsActive += overlap;
+                activity.totalSecondsActive += overlap;
 
-                TimeCategory[(int)activities[hash].category] += overlap;
+                TimeCategory[(int)activity.category] += overlap;
 
                 TimeSpan viewTimeSpan = ViewEnd - ViewStart;
                 viewTimeSpan = new TimeSpan(viewTimeSpan.Ticks / timelineSubsteps);
@@ -416,7 +428,7 @@ public partial class Form1 : Form
                     DateTimeOffset HourEnd = HourCurrent;
 
                     TimeSpan hourOverlap = GetTimeOverlap(FocusStart, FocusEnd, HourStart, HourEnd);
-                    TimeHours[(int)activities[hash].productivity, j] += hourOverlap;
+                    TimeHours[productivity, j] += hourOverlap;
                     HourStart = HourEnd;
                 }
             }
@@ -1608,6 +1620,31 @@ public partial class Form1 : Form
 
     private void button1_Click_1(object sender, EventArgs e)
     {
-        //webBrowser1.Navigate("www.torvid.net");
+    }
+
+    private void generateCSVToolstripMenuItem_Click(object sender, EventArgs e)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("name, start, end");
+        for (int i = 0; i < rawData.Count; i++)
+        {
+            sb.Append(activities[rawData[i].Item1].name).Append(", ")
+              .Append(rawData[i].Item2.ToUnixTimeSeconds()).Append(", ")
+              .AppendLine(rawData[i].Item3.ToUnixTimeSeconds().ToString());
+        }
+
+        using (SaveFileDialog saveFileDialog = new SaveFileDialog())
+        {
+            saveFileDialog.Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*";
+            saveFileDialog.Title = "Save CSV File";
+            saveFileDialog.DefaultExt = "csv";
+            saveFileDialog.AddExtension = true;
+            saveFileDialog.FileName = "export.csv";
+
+            if (saveFileDialog.ShowDialog() == DialogResult.OK)
+            {
+                File.WriteAllText(saveFileDialog.FileName, sb.ToString());
+            }
+        }
     }
 }
