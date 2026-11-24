@@ -17,6 +17,7 @@ using System.Collections.Concurrent;
 using UIAutomationClient;
 using TreeScope = UIAutomationClient.TreeScope;
 using System.Text.RegularExpressions;
+using System.Diagnostics.Eventing.Reader;
 
 // Overview
 
@@ -164,6 +165,7 @@ public partial class Form1 : Form
 
     public enum TimeView
     {
+        Hourly,
         Daily,
         Weekly,
         Monthly,
@@ -238,7 +240,7 @@ public partial class Form1 : Form
         public Category category;
 
         // value that's updated with the amount of seconds this activity was active depending on the current view (daily, weekly, monthly, etc)
-        public TimeSpan totalSecondsActive;
+        public long totalSecondsActive;
 
         // serialize
         public override string ToString()
@@ -268,7 +270,7 @@ public partial class Form1 : Form
     string ProgramsFilePath;
     string userDataPath;
     TimeView timeView = TimeView.Daily;
-    int timelineSubsteps = 24;
+    int timelineBinCount = 24;
     Dictionary<ulong, Activity> activities;
     ulong currentFocusedProgram = 1337;
     Activity[] top10Activities = new Activity[10];
@@ -285,37 +287,62 @@ public partial class Form1 : Form
         Color.FromArgb(214, 24, 0),
     };
 
-    DateTimeOffset ViewStart;
-    DateTimeOffset ViewEnd;
-    DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b)
+    long ViewStart;
+    long ViewEnd;
+    long OldViewStart;
+    long OldViewEnd;
+    long ListViewStart;
+    long ListViewEnd;
+    long Max(long a, long b)
     {
         return a > b ? a : b;
     }
-    DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b)
+    long Min(long a, long b)
     {
         return a < b ? a : b;
     }
 
     // Find how much of these two time regions overlap.
-    TimeSpan GetTimeOverlap(DateTimeOffset aStart, DateTimeOffset aEnd, DateTimeOffset bStart, DateTimeOffset bEnd)
+    long GetTimeOverlap(long aStart, long aEnd, long bStart, long bEnd)
     {
-        TimeSpan result = (Min(aEnd, bEnd) - Max(aStart, bStart));
-        if (result < TimeSpan.Zero)
-            result = TimeSpan.Zero;
+        long result = (Min(aEnd, bEnd) - Max(aStart, bStart));
+        if (result < 0)
+            result = 0;
         return result;
     }
 
     List<Productivity> productivityTimelinePoints = new List<Productivity>();
     // time spent focusing on something that's not a activity, like the desktop.
-    TimeSpan outsideTime = TimeSpan.Zero;
+    long outsideTime = 0;
     Category[] categories;
-    TimeSpan insideTime = TimeSpan.Zero;
+    long insideTime = 0;
 
-    List<(ulong, DateTimeOffset, DateTimeOffset)> rawData = new List<(ulong, DateTimeOffset, DateTimeOffset)>();
+    List<(ulong, long, long)> rawData = new List<(ulong, long, long)>();
 
     Productivity filteredProductivity;
     Category filteredCategory;
     FilterType filterType;
+
+    string ToNiceTimeString(long time)
+    {
+        string result = "";
+        TimeSpan t = TimeSpan.FromSeconds(time);
+
+        if (t.Days > 0) result += t.Days + "d ";
+        if (t.Hours > 0) result += t.Hours + "h ";
+        if (t.Minutes > 0) result += t.Minutes + "m ";
+        if (t.Seconds > 0) result += t.Seconds + "s ";
+
+        return result;
+        //bool hasHours = (int)Math.Floor(insideTimeObject.TotalHours) != 0;
+        //bool hasDays = (int)Math.Floor(insideTimeObject.TotalDays) != 0;
+        //if (hasDays)
+        //    return $@"{(int)Math.Floor(insideTimeObject.TotalDays)}d {insideTimeObject.Hours}h {insideTimeObject.Minutes}m";
+        //else if (hasHours)
+        //    return $@"{(int)Math.Floor(insideTimeObject.TotalHours)}h {insideTimeObject.Minutes}m";
+        //else
+        //    return $@"{(int)Math.Floor(insideTimeObject.TotalMinutes)}m";
+    }
 
     string FixupEnumName(string name)
     {
@@ -337,6 +364,11 @@ public partial class Form1 : Form
     // fills "secondsActive" of all activities based on the input timerange
     void ReloadUI()
     {
+        Stopwatch watch = new Stopwatch();
+        watch.Start();
+
+        Debug.WriteLine("1: " + watch.ElapsedMilliseconds);
+        watch.Restart();
         //editPanel.Visible = false;
         if (!initialized)
             return;
@@ -350,22 +382,24 @@ public partial class Form1 : Form
 
         foreach (Activity t in activities.Values)
         {
-            t.totalSecondsActive = TimeSpan.Zero;
+            t.totalSecondsActive = 0;
         }
-        outsideTime = TimeSpan.Zero;
-        insideTime = TimeSpan.Zero;
+        outsideTime = 0;
+        insideTime = 0;
 
         int ProductivityCount = Enum.GetNames(typeof(Productivity)).Length;
-        TimeSpan[,] TimeHours = new TimeSpan[ProductivityCount, timelineSubsteps];
+        long[,] TimeBins = new long[ProductivityCount, timelineBinCount];
 
         int CategoryCount = Enum.GetNames(typeof(Category)).Length;
-        TimeSpan[] TimeCategory = new TimeSpan[CategoryCount];
+        long[] TimeCategory = new long[CategoryCount];
         categories = new Category[CategoryCount];
         for (int i = 0; i < categories.Length; i++)
         {
             categories[i] = (Category)i;
         }
 
+        Debug.WriteLine("2: " + watch.ElapsedMilliseconds);
+        watch.Restart();
         rawData.Clear();
         string[] sessionFiles = Directory.GetFiles(userDataPath, "*.bin");
         for (int j = 0; j < sessionFiles.Length; j++)
@@ -373,7 +407,7 @@ public partial class Form1 : Form
             string s = sessionFiles[j];
 
             ulong unixStartTime = (ulong)int.Parse(Path.GetFileNameWithoutExtension(s));
-            DateTimeOffset startTime = DateTimeOffset.FromUnixTimeSeconds((long)unixStartTime);
+            long startTime = (long)unixStartTime;
             byte[] data = File.ReadAllBytes(s);
             if (data.Length % 16 != 0) // If the file is not an even multiple of 16 bytes, it totally got corrupted.
                 continue;
@@ -382,69 +416,74 @@ public partial class Form1 : Form
             {
                 ulong hash = BitConverter.ToUInt64(data, i);
                 ulong count = BitConverter.ToUInt64(data, i + 8);
-                DateTimeOffset FocusStart = startTime;
+                long FocusStart = startTime;
                 if (count > (360 * 24 * 60 * 60 * 3)) // 3 years, timestamp is way too long / corrupted, skip it.
                     continue;
                 if (hash == 0 || count == 0) // a hash of 0 totally means it got corrupted
                     continue;
-                startTime += TimeSpan.FromSeconds(count);
-                DateTimeOffset FocusEnd = startTime;
+                startTime += (long)count;// long.FromSeconds(count);
+                long FocusEnd = startTime;
                 rawData.Add((hash, FocusStart, FocusEnd));
             }
         }
 
-        foreach (var entry in rawData)
+        Debug.WriteLine("3: " + watch.ElapsedMilliseconds);
+        watch.Restart();
+        if (OldViewEnd != ViewEnd || OldViewStart != ViewStart)
         {
-            ulong hash = entry.Item1;
-            DateTimeOffset FocusStart = entry.Item2;
-            DateTimeOffset FocusEnd = entry.Item3;
-            TimeSpan overlap = GetTimeOverlap(FocusStart, FocusEnd, ViewStart, ViewEnd);
-            if (overlap == TimeSpan.Zero)
-                continue;
-
-            if (hash == 0)
+            OldViewEnd = ViewEnd;
+            OldViewStart = ViewStart;
+            foreach (var entry in rawData)
             {
-                outsideTime += overlap;
-            }
-            else
-            {
+                ulong hash = entry.Item1;
+                long FocusStart = entry.Item2;
+                long FocusEnd = entry.Item3;
                 var activity = activities[hash];
-                int productivity = (int)activity.productivity;
-                int category = (int)activity.category;
-                insideTime += overlap;
-                activity.totalSecondsActive += overlap;
+                activity.totalSecondsActive += FocusEnd - FocusStart;
+                long overlap = GetTimeOverlap(FocusStart, FocusEnd, ViewStart, ViewEnd);
+                if (overlap == 0)
+                    continue;
 
-                TimeCategory[(int)activity.category] += overlap;
-
-                TimeSpan viewTimeSpan = ViewEnd - ViewStart;
-                viewTimeSpan = new TimeSpan(viewTimeSpan.Ticks / timelineSubsteps);
-
-                DateTimeOffset HourCurrent = ViewStart;
-                // get overlap with the individual days of the week
-                for (int j = 0; j < timelineSubsteps; j++)
+                if (hash == 0)
                 {
-                    DateTimeOffset HourStart = HourCurrent;
-                    HourCurrent += viewTimeSpan;
-                    DateTimeOffset HourEnd = HourCurrent;
+                    outsideTime += overlap;
+                }
+                else
+                {
+                    int productivity = (int)activity.productivity;
+                    int category = (int)activity.category;
+                    insideTime += overlap;
 
-                    TimeSpan hourOverlap = GetTimeOverlap(FocusStart, FocusEnd, HourStart, HourEnd);
-                    TimeHours[productivity, j] += hourOverlap;
-                    HourStart = HourEnd;
+                    TimeCategory[(int)activity.category] += overlap;
+
+                    long binSize = (ViewEnd - ViewStart) / timelineBinCount;
+
+                    long BinCurrent = ViewStart;
+                    // get overlap with the individual days of the week
+                    for (int j = 0; j < timelineBinCount; j++)
+                    {
+                        long BinStart = BinCurrent;
+                        BinCurrent += binSize;
+                        long BinEnd = BinCurrent;
+
+                        long binOverlap = GetTimeOverlap(FocusStart, FocusEnd, BinStart, BinEnd);
+                        TimeBins[productivity, j] += binOverlap;
+                        BinStart = BinEnd;
+                    }
                 }
             }
         }
 
-        if ((int)Math.Floor(insideTime.TotalHours) == 0)
-            timeLoggedLabel.Text = $@"{insideTime.Minutes}m";
-        else
-            timeLoggedLabel.Text = $@"{(int)Math.Floor(insideTime.TotalHours)}h {insideTime.Minutes}m";
+        Debug.WriteLine("4: " + watch.ElapsedMilliseconds);
+        watch.Restart();
+        timeLoggedLabel.Text = ToNiceTimeString(insideTime);
 
         // Sort
         Array.Sort(TimeCategory, categories);
         Array.Sort(TimeCategory);
         Array.Reverse(TimeCategory);
         Array.Reverse(categories);
-        TimeSpan Total = TimeSpan.Zero;
+        long Total = 0;
         Label[] categoryPctLabels = new Label[5] {
             categoryPct0Label,
             categoryPct1Label,
@@ -470,13 +509,17 @@ public partial class Form1 : Form
         }
         for (int i = 0; i < 5; i++)
         {
-            double percentage = TimeCategory[i].TotalSeconds / Total.TotalSeconds;
+            double percentage = 0;
+            if(Total > 0)
+                percentage = (double)TimeCategory[i] / (double)Total;
             categoryPctLabels[i].Text = Math.Round(percentage * 100) + "%";
             categoryNameLabels[i].Text = FixupEnumName(categories[i].ToString()).Replace("&", "&&");
             categoryProgressPanels[i].Width = (int)(265.0 * percentage);
             categoryProgressPanels[i].BackColor = ProductivityColors[(int)CategoryProductivity[(int)categories[i]]];
         }
 
+        Debug.WriteLine("5: " + watch.ElapsedMilliseconds);
+        watch.Restart();
         top10Activities = (from entry 
                            in activities 
                            orderby entry.Value.totalSecondsActive descending 
@@ -490,6 +533,8 @@ public partial class Form1 : Form
         timelineChart.Series["VeryProductive"].Points.Clear();
         histogramChart.Series["Entries"].Points.Clear();
 
+        Debug.WriteLine("6: " + watch.ElapsedMilliseconds);
+        watch.Restart();
         foreach (Activity activity in top10Activities)
         {
             if (activity == null)
@@ -499,19 +544,19 @@ public partial class Form1 : Form
             switch (timeView)
             {
                 case TimeView.Daily:
-                    count = activity.totalSecondsActive.TotalSeconds / 60;
+                    count = activity.totalSecondsActive / 60;
                     histogramChart.ChartAreas[0].AxisY.LabelStyle.Format = "0\\m";
                     break;
                 case TimeView.Weekly:
-                    count = activity.totalSecondsActive.TotalSeconds / 60 / 60;
+                    count = activity.totalSecondsActive / 60 / 60;
                     histogramChart.ChartAreas[0].AxisY.LabelStyle.Format = "0\\h";
                     break;
                 case TimeView.Monthly:
-                    count = activity.totalSecondsActive.TotalSeconds / 60 / 60;
+                    count = activity.totalSecondsActive / 60 / 60;
                     histogramChart.ChartAreas[0].AxisY.LabelStyle.Format = "0\\h";
                     break;
                 case TimeView.Yearly:
-                    count = activity.totalSecondsActive.TotalSeconds / 60 / 60 / 24;
+                    count = activity.totalSecondsActive / 60 / 60 / 24;
                     histogramChart.ChartAreas[0].AxisY.LabelStyle.Format = "0\\d";
                     break;
                 default:
@@ -522,8 +567,10 @@ public partial class Form1 : Form
             histogramChart.Series["Entries"].Points[i].Color = ProductivityColors[(int)activity.productivity];
         }
         productivityTimelinePoints.Clear();
-        
-        for (int i = 0; i < timelineSubsteps; i++)
+
+        Debug.WriteLine("7: " + watch.ElapsedMilliseconds);
+        watch.Restart();
+        for (int i = 0; i < timelineBinCount; i++)
         {
             for (int j = 0; j < ProductivityCount; j++)
             {
@@ -554,17 +601,21 @@ public partial class Form1 : Form
                     default:
                         break;
                 }
-                int totalSeconds = ((int)TimeHours[j, i].TotalSeconds);
+                int totalSeconds = ((int)TimeBins[j, i]);
                 if ((Productivity)j == Productivity.Distracting || (Productivity)j == Productivity.VeryDistracting)
-                    totalSeconds = (-(int)TimeHours[j, i].TotalSeconds);
+                    totalSeconds = (-(int)TimeBins[j, i]);
 
-                TimeSpan dt = TimeSpan.FromSeconds(totalSeconds);
-                string value = Math.Floor(dt.TotalMinutes).ToString();
+                long dt = totalSeconds;
+                string value = (dt).ToString();
                 timelineChart.Series[productivity].Points.AddXY(hour, value);
             }
         }
 
+        Debug.WriteLine("8: " + watch.ElapsedMilliseconds);
+        watch.Restart();
         RefreshListBox();
+        Debug.WriteLine("9: " + watch.ElapsedMilliseconds);
+        watch.Restart();
     }
     bool noRefreshFlag = false;
     void RefreshListBox()
@@ -575,8 +626,8 @@ public partial class Form1 : Form
         foreach (KeyValuePair<ulong, Activity> entry in activities)
         {
             // filter anything that's not been logged for more than 10 seconds
-            if (entry.Value.totalSecondsActive < TimeSpan.FromSeconds(10))
-                continue;
+            //if (entry.Value.totalSecondsActive < 2)
+            //    continue;
 
             if (filterType == FilterType.Category && entry.Value.category != filteredCategory)
                 continue;
@@ -599,7 +650,6 @@ public partial class Form1 : Form
     public Form1()
     {
         InitializeComponent();
-
 
         ToolStripMenuItem clearMenuItem = new ToolStripMenuItem();
         ToolStripMenuItem categoryMenuItem    = new ToolStripMenuItem();
@@ -1221,8 +1271,9 @@ public partial class Form1 : Form
     {
         if (DismissActivityEditIfItsOpen())
             return;
-        var r = timelineChart.HitTest(e.X, e.Y);
 
+        var r = timelineChart.HitTest(e.X, e.Y);
+        //r.PointIndex
         if (r.ChartElementType == ChartElementType.DataPoint)
         {
             DataPoint p = (DataPoint)r.Object;
@@ -1277,7 +1328,7 @@ public partial class Form1 : Form
             productivityComboBox.SelectedIndex = (int)selectedActivity.productivity;
             categoryComboBox.SelectedIndex = (int)selectedActivity.category;
             activityNameLabel.Text = "name: " + selectedActivity.name;
-            countLabel.Text = "time: " + selectedActivity.totalSecondsActive.ToString();
+            countLabel.Text = "time: " + ToNiceTimeString(selectedActivity.totalSecondsActive);
         }
     }
     private void applyActivity(int index, bool clear)
@@ -1324,44 +1375,71 @@ public partial class Form1 : Form
 
     void TimeChanged()
     {
+        DateTime ViewStart2 = DateTime.Now;
+        DateTime ViewEnd2 = DateTime.Now;
         dateTimePicker1.ShowUpDown = false;
         timeView = (TimeView)timeViewComboBox.SelectedIndex;
         switch (timeView)
         {
+            case TimeView.Hourly:
+                chooseDayLabel.Text = "Choose Hour";
+                dateTimePicker1.Format = DateTimePickerFormat.Short;
+                timeByHourLabel.Text = "Focus by Minute";
+                timelineBinCount = 60;
+
+                ViewStart2 = dateTimePicker1.Value;
+                ViewEnd2 = dateTimePicker1.Value;
+                ViewStart2 = new DateTime(ViewStart2.Year, ViewStart2.Month, ViewStart2.Day, ViewStart2.Hour, 0, 0);
+                ViewEnd2 = new DateTime(ViewEnd2.Year, ViewEnd2.Month, ViewEnd2.Day, ViewEnd2.Hour, 0, 0) + TimeSpan.FromHours(1);
+
+                ViewStart = ((DateTimeOffset)ViewStart2).ToUnixTimeSeconds();
+                ViewEnd = ((DateTimeOffset)ViewEnd2).ToUnixTimeSeconds();
+
+                break;
             case TimeView.Daily:
                 chooseDayLabel.Text = "Choose Day";
                 dateTimePicker1.Format = DateTimePickerFormat.Short;
                 timeByHourLabel.Text = "Focus by hour";
-                timelineSubsteps = 24;
+                timelineBinCount = 24;
 
-                ViewStart = dateTimePicker1.Value;
-                ViewEnd = dateTimePicker1.Value;
-                ViewStart = new DateTime(ViewStart.Year, ViewStart.Month, ViewStart.Day, 0, 0, 0);
-                ViewEnd = new DateTime(ViewEnd.Year, ViewEnd.Month, ViewEnd.Day, 0, 0, 0) + TimeSpan.FromDays(1);
+                ViewStart2 = dateTimePicker1.Value;
+                ViewEnd2 = dateTimePicker1.Value;
+                ViewStart2 = new DateTime(ViewStart2.Year, ViewStart2.Month, ViewStart2.Day, 0, 0, 0);
+                ViewEnd2 = new DateTime(ViewEnd2.Year, ViewEnd2.Month, ViewEnd2.Day, 0, 0, 0) + TimeSpan.FromDays(1);
+
+                ViewStart = ((DateTimeOffset)ViewStart2).ToUnixTimeSeconds();
+                ViewEnd = ((DateTimeOffset)ViewEnd2).ToUnixTimeSeconds();
+
                 break;
             case TimeView.Weekly:
                 chooseDayLabel.Text = "Choose Week";
                 dateTimePicker1.Format = DateTimePickerFormat.Short;
                 timeByHourLabel.Text = "Focus by day";
-                timelineSubsteps = 7;
+                timelineBinCount = 7;
 
                 int dayOfWeek = MathMod((int)dateTimePicker1.Value.DayOfWeek-1, 7);
-                ViewStart = dateTimePicker1.Value - TimeSpan.FromDays(dayOfWeek);
-                ViewEnd = dateTimePicker1.Value + TimeSpan.FromDays(7 - dayOfWeek);
-                ViewStart = new DateTime(ViewStart.Year, ViewStart.Month, ViewStart.Day, 0, 0, 0) + TimeSpan.FromDays(1);
-                ViewEnd = new DateTime(ViewEnd.Year, ViewEnd.Month, ViewEnd.Day, 0, 0, 0);
+                ViewStart2 = dateTimePicker1.Value - TimeSpan.FromDays(dayOfWeek);
+                ViewEnd2 = dateTimePicker1.Value + TimeSpan.FromDays(7 - dayOfWeek);
+                ViewStart2 = new DateTime(ViewStart2.Year, ViewStart2.Month, ViewStart2.Day, 0, 0, 0) + TimeSpan.FromDays(1);
+                ViewEnd2 = new DateTime(ViewEnd2.Year, ViewEnd2.Month, ViewEnd2.Day, 0, 0, 0);
+
+                ViewStart = ((DateTimeOffset)ViewStart2).ToUnixTimeSeconds();
+                ViewEnd = ((DateTimeOffset)ViewEnd2).ToUnixTimeSeconds();
                 break;
             case TimeView.Monthly:
                 chooseDayLabel.Text = "Choose Month";
                 dateTimePicker1.Format = DateTimePickerFormat.Custom;
                 dateTimePicker1.CustomFormat = "yyyy-MM";
                 timeByHourLabel.Text = "Focus by day";
-                timelineSubsteps = DateTime.DaysInMonth(dateTimePicker1.Value.Year, dateTimePicker1.Value.Month);
+                timelineBinCount = DateTime.DaysInMonth(dateTimePicker1.Value.Year, dateTimePicker1.Value.Month);
 
-                ViewStart = dateTimePicker1.Value;
-                ViewEnd = dateTimePicker1.Value;
-                ViewStart = new DateTime(ViewStart.Year, ViewStart.Month, 1, 0, 0, 0);
-                ViewEnd = new DateTime(ViewEnd.Year, ViewEnd.Month, 1, 0, 0, 0) + TimeSpan.FromDays(timelineSubsteps);
+                ViewStart2 = dateTimePicker1.Value;
+                ViewEnd2 = dateTimePicker1.Value;
+                ViewStart2 = new DateTime(ViewStart2.Year, ViewStart2.Month, 1, 0, 0, 0);
+                ViewEnd2 = new DateTime(ViewEnd2.Year, ViewEnd2.Month, 1, 0, 0, 0) + TimeSpan.FromDays(timelineBinCount);
+
+                ViewStart = ((DateTimeOffset)ViewStart2).ToUnixTimeSeconds();
+                ViewEnd = ((DateTimeOffset)ViewEnd2).ToUnixTimeSeconds();
                 break;
             case TimeView.Yearly:
                 chooseDayLabel.Text = "Choose Year";
@@ -1369,16 +1447,21 @@ public partial class Form1 : Form
                 dateTimePicker1.CustomFormat = "yyyy";
                 dateTimePicker1.ShowUpDown = true;
                 timeByHourLabel.Text = "Focus by week";
-                timelineSubsteps = 52;
+                timelineBinCount = 52;
+                ViewStart2 = dateTimePicker1.Value;
+                ViewEnd2 = dateTimePicker1.Value;
+                ViewStart2 = new DateTime(ViewStart2.Year, 1, 1, 0, 0, 0);
+                ViewEnd2 = new DateTime(ViewEnd2.Year + 1, 1, 1, 0, 0, 0);
 
-                ViewStart = dateTimePicker1.Value;
-                ViewEnd = dateTimePicker1.Value;
-                ViewStart = new DateTime(ViewStart.Year, 1, 1, 0, 0, 0);
-                ViewEnd = new DateTime(ViewEnd.Year + 1, 1, 1, 0, 0, 0);
+                ViewStart = ((DateTimeOffset)ViewStart2).ToUnixTimeSeconds();
+                ViewEnd = ((DateTimeOffset)ViewEnd2).ToUnixTimeSeconds();
+
                 break;
             default:
                 break;
         }
+        ListViewStart = ViewStart;
+        ListViewEnd = ViewEnd;
         ReloadUI();
     }
     private void dateTimePicker1_ValueChanged(object sender, EventArgs e)
@@ -1629,8 +1712,8 @@ public partial class Form1 : Form
         for (int i = 0; i < rawData.Count; i++)
         {
             sb.Append(activities[rawData[i].Item1].name).Append(", ")
-              .Append(rawData[i].Item2.ToUnixTimeSeconds()).Append(", ")
-              .AppendLine(rawData[i].Item3.ToUnixTimeSeconds().ToString());
+              .Append(rawData[i].Item2).Append(", ")
+              .AppendLine(rawData[i].Item3.ToString());
         }
 
         using (SaveFileDialog saveFileDialog = new SaveFileDialog())

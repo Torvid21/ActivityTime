@@ -75,6 +75,7 @@ partial class Form1
             this.showMyDataToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.addToStartupToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.showSystemStartupFolderToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.generateCSVToolstripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.timeByHourLabel = new System.Windows.Forms.Label();
             this.label4 = new System.Windows.Forms.Label();
             this.label15 = new System.Windows.Forms.Label();
@@ -93,7 +94,6 @@ partial class Form1
             this.countLabel = new System.Windows.Forms.Label();
             this.label2 = new System.Windows.Forms.Label();
             this.notifyIcon1 = new System.Windows.Forms.NotifyIcon(this.components);
-            this.generateCSVToolstripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             ((System.ComponentModel.ISupportInitialize)(this.histogramChart)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.timelineChart)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.pictureBox1)).BeginInit();
@@ -183,7 +183,7 @@ partial class Form1
             // 
             this.timeLoggedLabel.AutoSize = true;
             this.timeLoggedLabel.Font = new System.Drawing.Font("Microsoft Sans Serif", 20F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
-            this.timeLoggedLabel.Location = new System.Drawing.Point(177, 9);
+            this.timeLoggedLabel.Location = new System.Drawing.Point(139, 6);
             this.timeLoggedLabel.Name = "timeLoggedLabel";
             this.timeLoggedLabel.Size = new System.Drawing.Size(103, 31);
             this.timeLoggedLabel.TabIndex = 9;
@@ -512,6 +512,13 @@ partial class Form1
             this.showSystemStartupFolderToolStripMenuItem.Text = "Show system startup folder";
             this.showSystemStartupFolderToolStripMenuItem.Click += new System.EventHandler(this.showSystemStartupFolderToolStripMenuItem_Click);
             // 
+            // generateCSVToolstripMenuItem
+            // 
+            this.generateCSVToolstripMenuItem.Name = "generateCSVToolstripMenuItem";
+            this.generateCSVToolstripMenuItem.Size = new System.Drawing.Size(217, 22);
+            this.generateCSVToolstripMenuItem.Text = "Export data to csv";
+            this.generateCSVToolstripMenuItem.Click += new System.EventHandler(this.generateCSVToolstripMenuItem_Click);
+            // 
             // timeByHourLabel
             // 
             this.timeByHourLabel.AutoSize = true;
@@ -679,13 +686,6 @@ partial class Form1
             this.notifyIcon1.Text = "notifyIcon1";
             this.notifyIcon1.Visible = true;
             this.notifyIcon1.MouseDoubleClick += new System.Windows.Forms.MouseEventHandler(this.notifyIcon1_MouseDoubleClick);
-            // 
-            // generateCSVToolstripMenuItem
-            // 
-            this.generateCSVToolstripMenuItem.Name = "generateCSVToolstripMenuItem";
-            this.generateCSVToolstripMenuItem.Size = new System.Drawing.Size(217, 22);
-            this.generateCSVToolstripMenuItem.Text = "Export data to csv";
-            this.generateCSVToolstripMenuItem.Click += new System.EventHandler(this.generateCSVToolstripMenuItem_Click);
             // 
             // Form1
             // 
